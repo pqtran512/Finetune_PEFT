@@ -156,7 +156,7 @@ Demo sinh Java từ prompt; mặc định load **CodeLlama-7B + LoRA** (8-bit tr
 .\run_prototype_cached.bat
 ```
 
-Mở [http://127.0.0.1:5000](http://127.0.0.1:5000).
+Mở [http://127.0.0.1:5000](http://127.0.0.1:5000). Cả ba file bat phục vụ SPA trong `frontend/dist`, tải PMD / Checkstyle / SpotBugs nếu chưa có, và build lại SPA khi `frontend/src` mới hơn bản dist. Pipeline Monitor dùng chung bảng chất lượng mã (kể cả dòng làm tăng cognitive complexity).
 
 Hoặc:
 

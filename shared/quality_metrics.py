@@ -32,8 +32,14 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CONFIG_DIR = _REPO_ROOT / "evaluate" / "config"
 _TOOLS_DIR = _REPO_ROOT / "evaluate" / "tools"
 
-_METHOD_NAME_RE = re.compile(r"\b(\w+)\s*\([^;{}]*\)\s*\{")
-_SKIP_NAMES = {"if", "for", "while", "switch", "catch", "synchronized"}
+# Chỉ nhận khai báo method (có modifier), không nhận lời gọi trong comment.
+# Regex cũ khớp `part (` trong chú thích rồi nuốt tới dấu { của chữ ký thật.
+_MODIFIER = r"(?:public|protected|private|static|final|abstract|synchronized|native)"
+_TYPE = r"(?:[\w.\[\]]+(?:\s*<[^;{}()]*>)?(?:\s*\[\s*\])?\s+)"
+_DECL_TAIL = r"\s*\([^;]*\)\s*(?:throws\s+[\w.\s,]+)?\{"
+_METHOD_DECL_RE = re.compile(
+    rf"(?m)^[ \t]*(?:{_MODIFIER}\s+)+{_TYPE}+(\w+){_DECL_TAIL}"
+)
 _MAIN_RE = re.compile(
     r"public\s+static\s+void\s+main\s*\([^)]*\)\s*(?:throws\s+[\w.,\s]+)?\{"
 )
@@ -53,12 +59,12 @@ SPOTBUGS_VERSION = "4.9.8"
 
 
 def target_method_name(prompt: str) -> str | None:
-    """Tên method đang được completion: signature cuối cùng trong prompt."""
-    names = [
-        name
-        for name in _METHOD_NAME_RE.findall(prompt)
-        if name not in _SKIP_NAMES
-    ]
+    """Tên method đang được completion: chữ ký khai báo cuối cùng trong prompt.
+
+    Bỏ qua lời gọi và ngoặc trong comment. Ví dụ ``part (largest ...)`` không
+    được nhận thành method khi chữ ký thật là ``truncateNumber(...)``.
+    """
+    names = [name for name in _METHOD_DECL_RE.findall(prompt) if name != "main"]
     return names[-1] if names else None
 
 
@@ -73,19 +79,22 @@ def source_without_tests(prompt: str, completion: str) -> str:
 
 
 def method_line_span(source: str, method_name: str) -> tuple[int, int] | None:
-    """Dòng bắt đầu và kết thúc (1-based, inclusive) của method."""
-    pattern = re.compile(rf"\b{re.escape(method_name)}\s*\(")
-    for match in pattern.finditer(source):
-        brace = source.find("{", match.end())
-        if brace < 0:
-            continue
-        end = _matching_brace(source, brace)
-        if end is None:
-            continue
-        start_line = source.count("\n", 0, match.start()) + 1
-        end_line = source.count("\n", 0, end) + 1
-        return start_line, end_line
-    return None
+    """Dòng bắt đầu và kết thúc (1-based, inclusive) của khai báo method đích."""
+    pattern = re.compile(
+        rf"(?m)^[ \t]*(?:{_MODIFIER}\s+)+{_TYPE}+{re.escape(method_name)}{_DECL_TAIL}"
+    )
+    match = pattern.search(source)
+    if match is None:
+        return None
+    brace = match.end() - 1
+    if brace < 0 or source[brace] != "{":
+        return None
+    end = _matching_brace(source, brace)
+    if end is None:
+        return None
+    start_line = source.count("\n", 0, match.start()) + 1
+    end_line = source.count("\n", 0, end) + 1
+    return start_line, end_line
 
 
 def instrument_main_for_timing(source: str, loops: int = 200, warmup: int = 20) -> str:
@@ -139,10 +148,14 @@ def parse_pmd_report(xml_text: str) -> list[dict]:
             name = _short_method_name(cyclo.group(1))
             entry = by_method.setdefault(name, {"method": name, "cyclomatic": None, "cognitive": None})
             entry["cyclomatic"] = int(cyclo.group(2))
+            if node.attrib.get("beginline"):
+                entry["line"] = int(node.attrib["beginline"])
         elif cog:
             name = _short_method_name(cog.group(1))
             entry = by_method.setdefault(name, {"method": name, "cyclomatic": None, "cognitive": None})
             entry["cognitive"] = int(cog.group(2))
+            if node.attrib.get("beginline"):
+                entry["cognitive_line"] = int(node.attrib["beginline"])
     return list(by_method.values())
 
 
@@ -187,6 +200,8 @@ def parse_spotbugs_report(xml_text: str, target_method: str | None) -> tuple[lis
             "method": method,
             "type": node.attrib.get("type", ""),
             "rank": node.attrib.get("rank", ""),
+            "line": _spotbugs_line(node),
+            "message": _spotbugs_message(node),
         }
         if target_method and method == target_method:
             target.append(item)
@@ -634,6 +649,31 @@ def _xml_slice(text: str, root_tag: str) -> str:
     if idx < 0:
         idx = text.find(f"<{root_tag}")
     return text[idx:] if idx >= 0 else text
+
+
+def _spotbugs_line(bug_instance: ET.Element) -> int | None:
+    """Dòng nguồn cuối cùng SpotBugs gắn vào bug. Dòng sau cụ thể hơn span của cả method."""
+    found = None
+    for node in bug_instance.iter():
+        if _local(node.tag) != "SourceLine":
+            continue
+        raw = node.attrib.get("start")
+        if raw and raw.isdigit():
+            found = int(raw)
+    return found
+
+
+def _spotbugs_message(bug_instance: ET.Element) -> str:
+    long_message = ""
+    short_message = ""
+    for child in list(bug_instance):
+        local = _local(child.tag)
+        text = "".join(child.itertext()).strip()
+        if local == "LongMessage":
+            long_message = text
+        elif local == "ShortMessage":
+            short_message = text
+    return long_message or short_message
 
 
 def _spotbugs_method_name(bug_instance: ET.Element) -> str | None:

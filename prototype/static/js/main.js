@@ -127,6 +127,8 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 
+    const qualityPane = document.getElementById("quality-pane");
+    const qualityBody = document.getElementById("quality-body");
     const testRunnerSection = document.getElementById("test-runner-section");
     const btnRunCode = document.getElementById("btn-run-code");
     const testInputArgs = document.getElementById("test-input-args");
@@ -145,6 +147,83 @@ document.addEventListener("DOMContentLoaded", () => {
     const btnModalDownload = document.getElementById("btn-modal-download");
 
     let currentFullCode = "";
+    let lastQuality = null;
+
+    function metricText(value) {
+        if (value === null || value === undefined || value === "") return t("quality.na");
+        return String(value);
+    }
+
+    function renderQuality(quality) {
+        lastQuality = quality || null;
+        if (!qualityPane || !qualityBody) return;
+        if (!quality) {
+            qualityPane.classList.add("hidden");
+            qualityBody.innerHTML = "";
+            return;
+        }
+        qualityPane.classList.remove("hidden");
+        if (quality.status === "TOOLS_MISSING") {
+            qualityBody.innerHTML = `<p class="quality-note">${escapeHtml(t("quality.missing"))}</p>`
+                + (quality.error ? `<pre class="quality-error">${escapeHtml(quality.error)}</pre>` : "");
+            return;
+        }
+        const tools = quality.tools || {};
+        const pending = new Set(quality.pending || []);
+        const shown = (key, text, tone) => (
+            pending.has(key) ? [t("quality.checking"), "pending"] : [text, tone]
+        );
+        const functional = shown(
+            "functional",
+            quality.status && quality.status !== "CHECKING" ? quality.status : t("quality.na"),
+            quality.status === "PASSED" ? "ok" : "bad"
+        );
+        const rows = [
+            [t("quality.row.functional"), t("quality.row.functional_m"), "javac + java", functional[0], functional[1]],
+            [t("quality.row.maintain"), t("quality.row.cyclo"), `PMD ${tools.pmd || ""}`.trim(), ...shown("cyclomatic", metricText(quality.cyclomatic), quality.cyclomatic == null ? "muted" : quality.cyclomatic_above_10 ? "warn" : "ok")],
+            [t("quality.row.maintain"), t("quality.row.cognitive"), `PMD ${tools.pmd || ""}`.trim(), ...shown("cognitive", metricText(quality.cognitive), quality.cognitive == null ? "muted" : "ok")],
+            [t("quality.row.maintain"), t("quality.row.structure"), `Checkstyle ${tools.checkstyle || ""}`.trim(), ...shown("checkstyle", metricText(quality.checkstyle_warnings), quality.checkstyle_warnings == null ? "muted" : quality.checkstyle_warnings > 0 ? "warn" : "ok")],
+            [t("quality.row.reliability"), t("quality.row.bugs"), `SpotBugs ${tools.spotbugs || ""}`.trim(), ...shown("spotbugs", metricText(quality.spotbugs_warnings), quality.spotbugs_warnings == null ? "muted" : quality.spotbugs_warnings > 0 ? "warn" : "ok")],
+            [t("quality.row.performance"), t("quality.row.runtime"), "JVM", ...shown("runtime", quality.runtime_ns == null ? t("quality.na") : t("quality.runtime_ns", { value: Number(quality.runtime_ns).toLocaleString("en-US") }), quality.runtime_ns == null ? "muted" : "ok")],
+        ];
+        const body = rows.map((row) => `
+            <tr>
+                <td>${escapeHtml(row[0])}</td>
+                <td>${escapeHtml(row[1])}</td>
+                <td><code>${escapeHtml(row[2])}</code></td>
+                <td><span class="quality-value quality-${row[4]}">${escapeHtml(row[3])}</span></td>
+            </tr>`).join("");
+        const checks = (quality.checkstyle_details || []).map((item) =>
+            `<li>${escapeHtml(t("quality.check_line", { check: item.check || "", line: item.line, message: item.message || "" }))}</li>`
+        ).join("");
+        const bugs = (quality.spotbugs_details || []).map((item) =>
+            `<li>${escapeHtml(t("quality.bug_line", { type: item.type || "" }))}</li>`
+        ).join("");
+        qualityBody.innerHTML = `
+            <p class="quality-note">${escapeHtml(t("quality.intro", { method: quality.target_method || "—" }))}</p>
+            <table class="quality-table">
+                <thead>
+                    <tr>
+                        <th>${escapeHtml(t("quality.col.group"))}</th>
+                        <th>${escapeHtml(t("quality.col.measure"))}</th>
+                        <th>${escapeHtml(t("quality.col.tool"))}</th>
+                        <th>${escapeHtml(t("quality.col.result"))}</th>
+                    </tr>
+                </thead>
+                <tbody>${body}</tbody>
+            </table>
+            ${quality.cyclomatic_above_10 ? `<p class="quality-note">${escapeHtml(t("quality.cyclo_high"))}</p>` : ""}
+            ${checks ? `<ul class="quality-details">${checks}</ul>` : ""}
+            ${bugs ? `<ul class="quality-details">${bugs}</ul>` : ""}
+            ${quality.helper_spotbugs > 0 ? `<p class="quality-note">${escapeHtml(t("quality.helper_bugs", { n: quality.helper_spotbugs }))}</p>` : ""}
+            <p class="quality-note">${escapeHtml(t("quality.protocol"))}</p>
+            ${quality.error ? `<pre class="quality-error">${escapeHtml(quality.error)}</pre>` : ""}
+        `;
+    }
+
+    document.addEventListener("ajac:langchange", () => {
+        if (lastQuality) renderQuality(lastQuality);
+    });
     let checkInterval = null;
     let selectedModel = "finetuned";
     let switchingModel = false;
@@ -400,9 +479,15 @@ document.addEventListener("DOMContentLoaded", () => {
             case "inference_progress_5": percent = 92; break;
             case "compile_start": percent = 94; break;
             case "compile_info": percent = 96; break;
-            case "compile_success": percent = 98; break;
-            case "compile_fail": percent = 98; break;
-            case "build_finished": percent = 100; break;
+            case "compile_success": percent = 90; break;
+            case "compile_fail": percent = 90; break;
+            case "build_finished": percent = 94; break;
+            case "quality_start": percent = 96; break;
+            case "quality_metrics":
+            case "quality_runtime":
+            case "quality_cyclo":
+            case "quality_status":
+            case "quality_tools": percent = 100; break;
             default: percent = 95;
         }
         progressFill.style.width = `${percent}%`;
@@ -447,6 +532,38 @@ document.addEventListener("DOMContentLoaded", () => {
             const decoder = new TextDecoder("utf-8");
             let buffer = "";
             let finalResult = null;
+            let revealed = false;
+
+            const revealCode = (payload) => {
+                if (revealed || !payload) return;
+                revealed = true;
+                loadingOverlay.classList.add("hidden");
+                btnGenerate.disabled = false;
+                emptyState.classList.add("hidden");
+                codeContainer.classList.remove("hidden");
+
+                let fullCode = payload.enhanced_prompt
+                    ? payload.enhanced_prompt + payload.generated_code
+                    : payload.full_code || payload.generated_code;
+                if (!payload.enhanced_prompt) {
+                    if (!fullCode.includes("class Problem") && !fullCode.startsWith(prompt)) {
+                        fullCode = prompt + fullCode;
+                    }
+                }
+
+                currentFullCode = fullCode;
+                renderCode();
+                statsTime.textContent = t("stats.time", { time: payload.time_taken });
+                statsTime.classList.remove("hidden");
+                renderQuality(payload.quality);
+                btnCopy.disabled = false;
+                btnDownload.disabled = false;
+                testRunnerSection.classList.remove("hidden");
+                btnRunCode.disabled = false;
+                testInputArgs.disabled = false;
+                consoleOutput.innerHTML = `<span class="console-placeholder">${escapeHtml(t("console.placeholder"))}</span>`;
+                fetchSuggestedInput(currentFullCode);
+            };
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -464,6 +581,9 @@ document.addEventListener("DOMContentLoaded", () => {
                         const data = JSON.parse(trimmed);
                         if (data.step === "result") {
                             finalResult = data;
+                            revealCode(data);
+                        } else if (data.step === "quality_update") {
+                            renderQuality(data.quality);
                         } else if (data.step === "error") {
                             addLogLine(data.text, "error");
                         } else if (data.text) {
@@ -476,41 +596,12 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             }
 
-            setTimeout(() => {
+            if (!revealed) {
                 loadingOverlay.classList.add("hidden");
                 btnGenerate.disabled = false;
-
-                if (finalResult) {
-                    emptyState.classList.add("hidden");
-                    codeContainer.classList.remove("hidden");
-
-                    let fullCode = finalResult.enhanced_prompt
-                        ? finalResult.enhanced_prompt + finalResult.generated_code
-                        : finalResult.full_code || finalResult.generated_code;
-                    if (!finalResult.enhanced_prompt) {
-                        if (!fullCode.includes("class Problem") && !fullCode.startsWith(prompt)) {
-                            fullCode = prompt + fullCode;
-                        }
-                    }
-
-                    currentFullCode = fullCode;
-                    renderCode();
-
-                    statsTime.textContent = t("stats.time", { time: finalResult.time_taken });
-                    statsTime.classList.remove("hidden");
-                    btnCopy.disabled = false;
-                    btnDownload.disabled = false;
-
-                    testRunnerSection.classList.remove("hidden");
-                    btnRunCode.disabled = false;
-                    testInputArgs.disabled = false;
-                    consoleOutput.innerHTML = `<span class="console-placeholder">${escapeHtml(t("console.placeholder"))}</span>`;
-
-                    fetchSuggestedInput(currentFullCode);
-                } else {
-                    alert(t("alert.no_result"));
-                }
-            }, 800);
+                if (finalResult) revealCode(finalResult);
+                else alert(t("alert.no_result"));
+            }
         } catch (err) {
             addLogLine(t("log.conn_error"), "task");
             addLogLine(t("log.generate_failed", { error: err.message }), "error");

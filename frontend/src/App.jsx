@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import CodeMirror from '@uiw/react-codemirror'
 import { java } from '@codemirror/lang-java'
 import { vscodeDark, vscodeLight } from '@uiw/codemirror-theme-vscode'
@@ -87,7 +87,7 @@ function buildFullCode(result, prompt) {
 
 function StatusBadge({ status }) {
   const success = status === 'success' || status === 'passed' || status === 'ready'
-  const warning = status === 'loading' || status === 'cancelled'
+  const warning = status === 'loading' || status === 'cancelled' || status === 'warning'
   return (
     <span className={`status-badge ${success ? 'status-success' : warning ? 'status-warning' : 'status-error'}`}>
       {success ? <CheckCircle2 size={13} /> : warning ? <AlertTriangle size={13} /> : <XCircle size={13} />}
@@ -138,6 +138,7 @@ function App() {
   })
   const consoleRef = useRef(null)
   const abortControllerRef = useRef(null)
+  const generateRunRef = useRef(0)
   const editorTheme = theme === 'dark' ? vscodeDark : vscodeLight
 
   useEffect(() => {
@@ -231,6 +232,7 @@ function App() {
     abortControllerRef.current?.abort()
     const controller = new AbortController()
     abortControllerRef.current = controller
+    const runId = ++generateRunRef.current
 
     setLoading(true)
     setError('')
@@ -248,6 +250,7 @@ function App() {
       inference: null,
       compile: null,
     }
+    let codeShown = false
 
     try {
       const response = await fetch(`${API_BASE}/generate`, {
@@ -278,6 +281,81 @@ function App() {
       let buffer = ''
       let finalPayload = null
 
+      const publishCode = (event) => {
+        if (generateRunRef.current !== runId) return
+        finalPayload = event
+        if (codeShown) return
+        codeShown = true
+        const code = buildFullCode(event, prompt.trim())
+        setResult(event)
+        setFullCode(code)
+        setActiveTab('code')
+        setLoading(false)
+
+        const xray = []
+        if (pendingXray.enhance) {
+          xray.push({
+            ...pendingXray.enhance,
+            output: {
+              input_type: event.input_type,
+              enhanced_prompt: event.enhanced_prompt,
+            },
+          })
+        }
+        if (pendingXray.model) xray.push(pendingXray.model)
+        if (pendingXray.inference) {
+          xray.push({
+            ...pendingXray.inference,
+            output: event.generated_code,
+          })
+        }
+        if (pendingXray.compile) xray.push(pendingXray.compile)
+        xray.push({
+          step: 'result',
+          target: 'AJAC pipeline',
+          execution_detail: `Completed in ${event.time_taken || '?'}`,
+          output: {
+            model: event.model,
+            input_type: event.input_type,
+            time_taken: event.time_taken,
+          },
+        })
+        setXrayEvents(xray)
+
+        fetch(`${API_BASE}/suggest-input`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, lang: 'en' }),
+        })
+          .then((suggestRes) => (suggestRes.ok ? suggestRes.json() : null))
+          .then((suggest) => {
+            if (!suggest) return
+            if (suggest.suggested_input) {
+              setInputArgs(suggest.suggested_input.replace(/^\(|\)$/g, ''))
+            }
+            if (Array.isArray(suggest.params)) setParamHints(suggest.params)
+          })
+          .catch(() => { /* suggest is best-effort */ })
+      }
+
+      const publishQuality = (event) => {
+        if (generateRunRef.current !== runId || !event.quality) return
+        setResult((prev) => (prev ? { ...prev, quality: event.quality } : prev))
+        setXrayEvents((events) => {
+          const rest = events.filter((item) => item.step !== 'code_quality')
+          return [
+            ...rest,
+            {
+              step: 'code_quality',
+              target: 'PMD / Checkstyle / SpotBugs',
+              execution_detail: event.text,
+              output: event.quality,
+              error: event.quality.status === 'TOOLS_MISSING' ? event.text : undefined,
+            },
+          ]
+        })
+      }
+
       const handleLine = (line) => {
         if (!line.trim()) return
         let event
@@ -289,7 +367,11 @@ function App() {
         }
 
         if (event.step === 'result') {
-          finalPayload = event
+          publishCode(event)
+          return
+        }
+        if (event.step === 'quality_update') {
+          publishQuality(event)
           return
         }
         if (event.step === 'error') {
@@ -343,60 +425,6 @@ function App() {
       if (buffer.trim()) handleLine(buffer)
 
       if (!finalPayload) throw new Error('No final result received from the pipeline.')
-
-      const code = buildFullCode(finalPayload, prompt.trim())
-      setResult(finalPayload)
-      setFullCode(code)
-      setActiveTab('code')
-
-      const xray = []
-      if (pendingXray.enhance) {
-        xray.push({
-          ...pendingXray.enhance,
-          output: {
-            input_type: finalPayload.input_type,
-            enhanced_prompt: finalPayload.enhanced_prompt,
-          },
-        })
-      }
-      if (pendingXray.model) xray.push(pendingXray.model)
-      if (pendingXray.inference) {
-        xray.push({
-          ...pendingXray.inference,
-          output: finalPayload.generated_code,
-        })
-      }
-      if (pendingXray.compile) xray.push(pendingXray.compile)
-      xray.push({
-        step: 'result',
-        target: 'AJAC pipeline',
-        execution_detail: `Completed in ${finalPayload.time_taken || '?'}`,
-        output: {
-          model: finalPayload.model,
-          input_type: finalPayload.input_type,
-          time_taken: finalPayload.time_taken,
-        },
-      })
-      setXrayEvents(xray)
-
-      try {
-        const suggestRes = await fetch(`${API_BASE}/suggest-input`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, lang: 'en' }),
-        })
-        if (suggestRes.ok) {
-          const suggest = await suggestRes.json()
-          // Always refresh args to match the newly generated signature
-          // (old preset defaults like "7" for isPrime must not stick around).
-          if (suggest.suggested_input) {
-            setInputArgs(suggest.suggested_input.replace(/^\(|\)$/g, ''))
-          }
-          if (Array.isArray(suggest.params)) setParamHints(suggest.params)
-        }
-      } catch {
-        /* suggest is best-effort */
-      }
     } catch (requestError) {
       if (requestError?.name === 'AbortError') {
         setError('Pipeline cancelled.')
@@ -404,7 +432,7 @@ function App() {
       } else {
         setError(requestError instanceof Error ? requestError.message : 'Could not connect to the code generation API.')
       }
-      setResult(null)
+      if (!codeShown) setResult(null)
     } finally {
       if (abortControllerRef.current === controller) abortControllerRef.current = null
       setLoading(false)
@@ -710,12 +738,12 @@ function App() {
             <div className="welcome-panel">
               <div className="welcome-icon"><Terminal size={25} /></div>
               <h3>Ready for Java completion</h3>
-              <p>Pick a preset or enter a problem, then Generate to watch <br /> prompt normalization → code generation → post-processing.</p>
+              <p>Pick a preset or enter a problem, then Generate to watch <br /> prompt normalization → code generation → quality check.</p>
               <div className="flow-hint">
                 <span>PROMPT</span><ChevronRight size={13} />
                 <span>GENERATE CODE</span><ChevronRight size={13} />
                 <span>POST-PROCESS</span><ChevronRight size={13} />
-                <span>OUTPUT</span>
+                <span>QUALITY</span>
               </div>
             </div>
           )}
@@ -851,19 +879,301 @@ function ThinkingConsole({ steps, consoleRef }) {
   )
 }
 
+function formatMetric(value) {
+  if (value === null || value === undefined || value === '') return 'n/a'
+  return String(value)
+}
+
+function formatRuntime(ns) {
+  if (ns === null || ns === undefined) return 'n/a'
+  return `${Number(ns).toLocaleString('en-US')} ns`
+}
+
+function FindingList({ items }) {
+  if (!items.length) return <p className="quality-note">No findings on the target method.</p>
+  return (
+    <ul className="quality-findings">
+      {items.map((item, index) => (
+        <li key={`${item.title}-${index}`}>
+          <span className="quality-finding-where">{item.where}</span>
+          <span>
+            <strong>{item.title}</strong>
+            {item.body ? <span className="quality-finding-body">{item.body}</span> : null}
+            {item.code ? <code className="quality-code-line">{item.code}</code> : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function pointSum(items) {
+  return (items || []).reduce((sum, item) => sum + (Number(item.points) || 0), 0)
+}
+
+function FlowList({ items }) {
+  return (
+    <FindingList
+      items={(items || []).map((item) => ({
+        where: item.line ? `L${item.line}` : '—',
+        title: `+${item.points} ${item.reason}`,
+        code: item.code || '',
+      }))}
+    />
+  )
+}
+
+function QualityDetail({ rowKey, quality }) {
+  if (rowKey === 'functional') {
+    return (
+      <>
+        <p className="quality-note">
+          {quality.status === 'PASSED'
+            ? 'The class compiled and the smoke main finished without an exception. This is not the HumanEval assertion suite.'
+            : `Smoke status: ${quality.status || 'n/a'}.`}
+        </p>
+        {quality.error ? <pre className="quality-error">{quality.error}</pre> : null}
+      </>
+    )
+  }
+  if (rowKey === 'cyclomatic') {
+    const items = quality.cyclomatic_details || []
+    const counted = 1 + pointSum(items)
+    return (
+      <>
+        <p className="quality-note">
+          The method itself counts as 1. Each row is another branch in the generated code.
+          {quality.cyclomatic != null ? ` PMD reports ${quality.cyclomatic}.` : ''}
+          {` Counted from these lines: ${counted}.`}
+          {' '}McCabe’s review mark is 10
+          {quality.cyclomatic_above_10 ? '; this method is above it and worth a second look.' : '; this method is at or under that mark.'}
+        </p>
+        {quality.pmd_error ? <pre className="quality-error">{quality.pmd_error}</pre> : null}
+        <FlowList items={items} />
+      </>
+    )
+  }
+  if (rowKey === 'cognitive') {
+    const items = quality.cognitive_details || []
+    const counted = pointSum(items)
+    return (
+      <>
+        <p className="quality-note">
+          These lines in the generated method add the cognitive score. A nested <code>if</code> or loop costs more than a flat one. They are decision points, not compile errors.
+          {quality.cognitive != null ? ` PMD reports ${quality.cognitive}.` : ''}
+          {items.length ? ` The lines below add up to ${counted}.` : ' No break in the straight-line flow was found, so the score stays at 0.'}
+        </p>
+        {quality.pmd_error ? <pre className="quality-error">{quality.pmd_error}</pre> : null}
+        <FlowList items={items} />
+      </>
+    )
+  }
+  if (rowKey === 'checkstyle') {
+    const items = (quality.checkstyle_details || []).map((item) => ({
+      where: item.line ? `L${item.line}` : '—',
+      title: item.check || 'Checkstyle',
+      body: item.message || '',
+    }))
+    return (
+      <>
+        <p className="quality-note">Rules: NestedIfDepth (max 1), NestedTryDepth (max 1), JavaNCSS (method max 50), MagicNumber.</p>
+        {quality.checkstyle_error ? <pre className="quality-error">{quality.checkstyle_error}</pre> : <FindingList items={items} />}
+      </>
+    )
+  }
+  if (rowKey === 'spotbugs') {
+    const items = (quality.spotbugs_details || []).map((item) => ({
+      where: item.line ? `L${item.line}` : (item.method || '—'),
+      title: item.type || 'Bug pattern',
+      body: [item.message, item.rank ? `rank ${item.rank}` : ''].filter(Boolean).join(' · '),
+    }))
+    const helpers = quality.helper_spotbugs_details || []
+    return (
+      <>
+        <p className="quality-note">Patterns on the target method only. <code>main</code> is excluded.</p>
+        {quality.spotbugs_error ? <pre className="quality-error">{quality.spotbugs_error}</pre> : <FindingList items={items} />}
+        {helpers.length > 0 ? (
+          <>
+            <p className="quality-note">Also found on a helper, not counted above:</p>
+            <FindingList items={helpers.map((item) => ({
+              where: item.line ? `L${item.line}` : (item.method || '—'),
+              title: item.type || 'Bug pattern',
+              body: item.message || '',
+            }))} />
+          </>
+        ) : null}
+      </>
+    )
+  }
+  const protocol = quality.runtime_protocol || {}
+  return (
+    <>
+      <p className="quality-note">
+        Median of one process, {protocol.loops || 40} loops, after {protocol.warmup || 8} warmup iterations.
+        The thesis batch uses 5 processes, 200 loops, and 20 warmup iterations. Nanoseconds depend on this machine.
+      </p>
+      {quality.runtime_error ? <pre className="quality-error">{quality.runtime_error}</pre> : null}
+    </>
+  )
+}
+
+function QualityReport({ quality }) {
+  const [openKey, setOpenKey] = useState(null)
+  if (!quality) {
+    return (
+      <div className="answer-card quality-card">
+        <div className="card-kicker"><Activity size={14} /> CODE QUALITY</div>
+        <p className="quality-note">This result has no quality report. Generate again after the API is updated.</p>
+      </div>
+    )
+  }
+
+  if (quality.status === 'TOOLS_MISSING') {
+    return (
+      <div className="answer-card quality-card">
+        <div className="card-kicker"><AlertTriangle size={14} /> CODE QUALITY</div>
+        <p className="quality-note">
+          PMD, Checkstyle, and SpotBugs are not installed, so the thesis checks did not run.
+          Start the app with <code>run_prototype.bat</code> or <code>run_prototype_mock.bat</code>. Either one downloads the pinned binaries. Then generate again.
+        </p>
+        {quality.error ? <pre className="quality-error">{quality.error}</pre> : null}
+      </div>
+    )
+  }
+
+  const tools = quality.tools || {}
+  const pending = new Set(quality.pending || [])
+  const rows = [
+    {
+      key: 'functional',
+      group: 'Functional suitability',
+      measure: 'Smoke compile and run',
+      tool: 'javac + java',
+      value: quality.status && quality.status !== 'CHECKING' ? quality.status : 'n/a',
+      tone: quality.status === 'PASSED' ? 'ok' : 'bad',
+    },
+    {
+      key: 'cyclomatic',
+      group: 'Maintainability',
+      measure: 'Cyclomatic complexity',
+      tool: `PMD ${tools.pmd || ''}`.trim(),
+      value: formatMetric(quality.cyclomatic),
+      tone: quality.cyclomatic == null ? 'muted' : quality.cyclomatic_above_10 ? 'warn' : 'ok',
+    },
+    {
+      key: 'cognitive',
+      group: 'Maintainability',
+      measure: 'Cognitive complexity',
+      tool: `PMD ${tools.pmd || ''}`.trim(),
+      value: formatMetric(quality.cognitive),
+      tone: quality.cognitive == null ? 'muted' : 'ok',
+    },
+    {
+      key: 'checkstyle',
+      group: 'Maintainability',
+      measure: 'Structural warnings',
+      tool: `Checkstyle ${tools.checkstyle || ''}`.trim(),
+      value: formatMetric(quality.checkstyle_warnings),
+      tone: quality.checkstyle_warnings == null ? 'muted' : quality.checkstyle_warnings > 0 ? 'warn' : 'ok',
+    },
+    {
+      key: 'spotbugs',
+      group: 'Reliability',
+      measure: 'Bug patterns',
+      tool: `SpotBugs ${tools.spotbugs || ''}`.trim(),
+      value: formatMetric(quality.spotbugs_warnings),
+      tone: quality.spotbugs_warnings == null ? 'muted' : quality.spotbugs_warnings > 0 ? 'warn' : 'ok',
+    },
+    {
+      key: 'runtime',
+      group: 'Performance efficiency',
+      measure: 'Median test runtime',
+      tool: 'JVM',
+      value: formatRuntime(quality.runtime_ns),
+      tone: quality.runtime_ns == null ? 'muted' : 'ok',
+    },
+  ]
+
+  return (
+    <div className="answer-card quality-card">
+      <div className="card-kicker"><Activity size={14} /> CODE QUALITY</div>
+      <p className="quality-note">
+        Target method <code>{quality.target_method || '—'}</code>. Click a row to see the line and the finding.
+        Counts cover that method only.
+      </p>
+      <table className="quality-table">
+        <thead>
+          <tr>
+            <th>Group</th>
+            <th>Measure</th>
+            <th>Tool</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => {
+            const isPending = pending.has(row.key)
+            const open = openKey === row.key
+            return (
+              <Fragment key={row.key}>
+                <tr
+                  className={`quality-row${open ? ' open' : ''}${isPending ? ' pending' : ''}`}
+                  onClick={() => {
+                    if (!isPending) setOpenKey(open ? null : row.key)
+                  }}
+                >
+                  <td>
+                    <span className="quality-group">
+                      <ChevronRight size={14} className={`quality-chevron${open ? ' open' : ''}`} />
+                      {row.group}
+                    </span>
+                  </td>
+                  <td>{row.measure}</td>
+                  <td><code>{row.tool}</code></td>
+                  <td>
+                    {isPending
+                      ? <span className="quality-value quality-pending">…</span>
+                      : <span className={`quality-value quality-${row.tone}`}>{row.value}</span>}
+                  </td>
+                </tr>
+                {open ? (
+                  <tr className="quality-detail-row">
+                    <td colSpan={4}>
+                      <QualityDetail rowKey={row.key} quality={quality} />
+                    </td>
+                  </tr>
+                ) : null}
+              </Fragment>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 function Monitor({ result }) {
   const summary = [
     `**Model:** \`${result.model || '—'}\``,
     `**Input type:** \`${result.input_type || '—'}\``,
     `**Latency:** ${result.time_taken || '—'}`,
     '',
-    'Code was assembled from the enhanced prompt + generated continuation. Open the **Generated Code** tab to review/edit, then **Run** from the left panel.',
+    'Code was assembled from the enhanced prompt + generated continuation. The quality table uses the same criteria as the thesis. Open **Generated Code** to review or edit, then **Run** from the left panel.',
   ].join('\n')
+  const qualityStatus = result.quality?.pending?.length
+    ? 'loading'
+    : result.quality?.status === 'PASSED'
+      ? 'passed'
+      : result.quality?.status === 'TOOLS_MISSING' || result.quality?.status === 'CHECKING'
+        ? 'warning'
+        : result.quality
+          ? 'error'
+          : 'success'
 
   return (
     <div className="monitor-content">
       <div className="metrics-grid">
-        <Metric label="STATUS" value={<StatusBadge status="success" />} icon={CheckCircle2} />
+        <Metric label="STATUS" value={<StatusBadge status={qualityStatus} />} icon={CheckCircle2} />
         <Metric label="MODEL" value={result.model || '—'} icon={Cpu} />
         <Metric label="LATENCY" value={result.time_taken || '—'} icon={Clock3} />
       </div>
@@ -873,6 +1183,7 @@ function Monitor({ result }) {
           <ReactMarkdown remarkPlugins={[remarkGfm]}>{summary}</ReactMarkdown>
         </div>
       </div>
+      <QualityReport quality={result.quality} />
     </div>
   )
 }

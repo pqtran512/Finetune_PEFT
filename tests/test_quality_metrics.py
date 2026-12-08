@@ -50,6 +50,25 @@ def test_target_method_is_last_signature():
     assert target_method_name(PROMPT) == "hasCloseElements"
 
 
+def test_target_method_ignores_parentheses_inside_comments():
+    prompt = """
+class Problem {
+    // and integer part (largest integer smaller than given number) and decimals
+    // element and a centerpoint (mean in this case):
+    // words (separated by space)
+    public static float truncateNumber(float number) {
+"""
+    assert target_method_name(prompt) == "truncateNumber"
+
+
+def test_target_method_keeps_name_when_parameter_contains_a_keyword():
+    prompt = """
+class Problem {
+    public static String StrongestExtension(String class_name, ArrayList<String> extensions) {
+"""
+    assert target_method_name(prompt) == "StrongestExtension"
+
+
 def test_source_without_tests_closes_class_and_method():
     source = source_without_tests(PROMPT, COMPLETION)
     assert source.count("{") == source.count("}")

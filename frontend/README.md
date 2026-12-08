@@ -27,5 +27,6 @@ Mở http://127.0.0.1:5173 (proxy `/api` → Flask `:5000`).
 npm run build
 ```
 
-Sau đó `run_prototype.bat` / `run_prototype_mock.bat` phục vụ SPA tại http://127.0.0.1:5000  
+Sau đó `run_prototype.bat` / `run_prototype_mock.bat` phục vụ SPA tại http://127.0.0.1:5000.  
+Cả hai file bat tải PMD, Checkstyle, SpotBugs (nếu chưa có) và build lại `frontend/dist` khi `App.jsx` hoặc `App.css` mới hơn bản dist.  
 UI cũ: http://127.0.0.1:5000/legacy

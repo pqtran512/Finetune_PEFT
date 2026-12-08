@@ -14,12 +14,50 @@ if not exist "env\Scripts\activate.bat" (
 
 echo Kich hoat moi truong ao (env)...
 call env\Scripts\activate.bat
+setlocal EnableDelayedExpansion
 
 :: Kiem tra Flask
 python -c "import flask" 2>nul
 if %errorlevel% neq 0 (
     echo [INFO] Thieu thu vien Flask. Dang cai dat Flask...
     pip install flask
+)
+
+:: PMD 7.28.0, Checkstyle 10.23.1, SpotBugs 4.9.8 — cùng bộ công cụ chương chất lượng mã
+set "PMD_BAT=evaluate\tools\pmd\pmd-bin-7.28.0\bin\pmd.bat"
+set "CHECKSTYLE_JAR=evaluate\tools\checkstyle\checkstyle-10.23.1-all.jar"
+set "SPOTBUGS_JAR=evaluate\tools\spotbugs\spotbugs-4.9.8\lib\spotbugs.jar"
+if not exist "%PMD_BAT%" goto download_quality_tools
+if not exist "%CHECKSTYLE_JAR%" goto download_quality_tools
+if not exist "%SPOTBUGS_JAR%" goto download_quality_tools
+echo [INFO] Cong cu chat luong ma da san sang (PMD, Checkstyle, SpotBugs).
+goto quality_tools_ready
+
+:download_quality_tools
+echo [INFO] Tai PMD, Checkstyle, SpotBugs de Pipeline Monitor kiem tra chat luong ma...
+powershell -NoProfile -ExecutionPolicy Bypass -File "evaluate\tools\download_tools.ps1"
+if errorlevel 1 (
+    echo [WARN] Khong tai duoc cong cu chat luong. Buoc kiem tra se bao thieu binary.
+)
+
+:quality_tools_ready
+
+:: Ban dist cu khong co bang chat luong. Build lai khi source moi hon dist.
+set "NEED_FRONTEND_BUILD=0"
+if not exist "frontend\dist\index.html" set "NEED_FRONTEND_BUILD=1"
+if "%NEED_FRONTEND_BUILD%"=="0" (
+    powershell -NoProfile -Command "$src=(Get-Item 'frontend\src\App.jsx','frontend\src\App.css' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime; $dist=(Get-Item 'frontend\dist\index.html').LastWriteTime; if ($src -gt $dist) { exit 2 } else { exit 0 }"
+    if errorlevel 2 set "NEED_FRONTEND_BUILD=1"
+)
+if "%NEED_FRONTEND_BUILD%"=="1" (
+    echo [INFO] Source frontend moi hon ban dist. Dang build lai SPA...
+    pushd frontend
+    call npm run build
+    set "BUILD_ERR=!errorlevel!"
+    popd
+    if not "!BUILD_ERR!"=="0" (
+        echo [WARN] Build frontend that bai. Trang co the van la ban cu.
+    )
 )
 
 if not exist "frontend\dist\index.html" (

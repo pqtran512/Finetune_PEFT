@@ -26,9 +26,11 @@ from flask import Flask, request, jsonify, render_template, Response, send_from_
 try:
     from prototype.prompt_enhancer import enhance_prompt, STANDARD_IMPORTS_HEADER
     from prototype.i18n import t as i18n_t, resolve_lang
+    from prototype.code_quality import iter_quality_reports, pending_quality_report
 except ImportError:
     from prompt_enhancer import enhance_prompt, STANDARD_IMPORTS_HEADER
     from i18n import t as i18n_t, resolve_lang
+    from code_quality import iter_quality_reports, pending_quality_report
 
 _FRONTEND_DIST = _REPO_ROOT / "frontend" / "dist"
 _SPA_INDEX = _FRONTEND_DIST / "index.html"
@@ -242,7 +244,9 @@ def _tag_mock_output(code: str, model_label: str, input_type: str) -> str:
 def index():
     """Ưu tiên SPA React (frontend/dist); fallback UI Flask cũ nếu chưa build."""
     if _SPA_INDEX.is_file():
-        return send_from_directory(_FRONTEND_DIST, "index.html")
+        response = send_from_directory(_FRONTEND_DIST, "index.html")
+        response.headers["Cache-Control"] = "no-cache"
+        return response
     return render_template("index.html")
 
 
@@ -290,6 +294,52 @@ def set_model():
         "label": i18n_t(lang, f"model.{active_model_id}"),
         "models": _model_options(lang),
     })
+
+def _fmt_metric(value) -> str:
+    if value is None:
+        return "n/a"
+    return str(value)
+
+
+def _quality_log_lines(lang: str, quality: dict) -> list[tuple[str, str, str]]:
+    """Dòng log NDJSON cho bước chất lượng. Không thay bảng trên Pipeline Monitor."""
+    if quality.get("status") == "TOOLS_MISSING":
+        return [(
+            "quality_tools",
+            i18n_t(lang, "gen.quality_tools_missing", detail=quality.get("error") or ""),
+            "warning",
+        )]
+    lines = [(
+        "quality_metrics",
+        i18n_t(
+            lang,
+            "gen.quality_metrics",
+            method=quality.get("target_method") or "?",
+            status=quality.get("status") or "?",
+            cyclo=_fmt_metric(quality.get("cyclomatic")),
+            cog=_fmt_metric(quality.get("cognitive")),
+            checks=_fmt_metric(quality.get("checkstyle_warnings")),
+            bugs=_fmt_metric(quality.get("spotbugs_warnings")),
+        ),
+        "normal",
+    )]
+    if quality.get("cyclomatic_above_10"):
+        lines.append(("quality_cyclo", i18n_t(lang, "gen.quality_cyclo_high"), "warning"))
+    runtime = quality.get("runtime_ns")
+    if runtime is not None:
+        lines.append((
+            "quality_runtime",
+            i18n_t(lang, "gen.quality_runtime", runtime=f"{int(runtime):,}"),
+            "normal",
+        ))
+    elif quality.get("status") not in ("PASSED", "CHECKING") and not quality.get("pending"):
+        lines.append((
+            "quality_status",
+            i18n_t(lang, "gen.quality_status", status=quality.get("status") or "ERROR"),
+            "warning",
+        ))
+    return lines
+
 
 def balance_class_brackets(code: str) -> str:
     """Tự động đóng ngoặc nhọn nếu code kết quả còn thiếu đóng class/method."""
@@ -601,7 +651,8 @@ def generate():
             temp_dir = tempfile.mkdtemp(dir=str(scratch_dir.resolve()))
             compile_success = False
             compile_output_msg = ""
-            
+            actual_jar_path = ""
+
             try:
                 # Ghi file <class_name>.java
                 with open(os.path.join(temp_dir, f"{class_name}.java"), "w", encoding="utf-8") as f:
@@ -654,9 +705,9 @@ def generate():
                     summary_err += "\n" + i18n_t(lang, "gen.more_errors", n=len(err_lines) - 5)
                 yield json.dumps({"step": "compile_fail", "text": i18n_t(lang, "gen.compile_warn", summary=summary_err), "type": "error"}) + "\n"
                 yield json.dumps({"step": "build_finished", "text": i18n_t(lang, "gen.build_warn"), "type": "warning"}) + "\n"
-                
-            # 6. Trả về payload kết quả cuối cùng ở chunk cuối
-            yield json.dumps({
+
+            # 6. Trả code ngay. Quality check chạy tiếp và đẩy từng mục sau.
+            result_payload = {
                 "step": "result",
                 "generated_code": cleaned_code,
                 "full_code": full_code,
@@ -664,8 +715,32 @@ def generate():
                 "enhanced_prompt": final_prompt,
                 "input_type": input_type,
                 "time_taken": time_taken_str,
-                "model": model_id
-            }) + "\n"
+                "model": model_id,
+                "quality": pending_quality_report(),
+            }
+            yield json.dumps(result_payload) + "\n"
+
+            yield json.dumps({"step": "quality_start", "text": i18n_t(lang, "gen.quality_start"), "type": "task"}) + "\n"
+            try:
+                for report in iter_quality_reports(final_prompt, cleaned_code, full_code, actual_jar_path):
+                    result_payload["quality"] = report
+                    yield json.dumps({
+                        "step": "quality_update",
+                        "text": _quality_log_lines(lang, report)[-1][1],
+                        "type": "normal",
+                        "quality": report,
+                    }) + "\n"
+            except Exception as quality_exc:
+                failed = pending_quality_report()
+                failed["status"] = "ERROR"
+                failed["pending"] = []
+                failed["error"] = str(quality_exc)
+                yield json.dumps({
+                    "step": "quality_update",
+                    "text": i18n_t(lang, "gen.quality_status", status="ERROR"),
+                    "type": "warning",
+                    "quality": failed,
+                }) + "\n"
             
         except Exception as e:
             yield json.dumps({"step": "error", "text": i18n_t(lang, "error.generate_failed", error=str(e)), "type": "error"}) + "\n"

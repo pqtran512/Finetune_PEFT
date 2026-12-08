@@ -49,4 +49,21 @@ __pycache__/
 dist/
 build/
 
+# Frontend (Vite / React)
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
 /peft-codellama
+/finetune_lora7b_planA
+# /finetune_qwen32b_plan
+finetune_qwen32b_plan/*.zip
+finetune_qwen32b_plan/latest-run/
+finetune_qwen32b_plan/v2/javatuples-1.2.jar
+
+# Quality-eval binaries (downloaded) and generated reports
+evaluate/tools/pmd/
+evaluate/tools/checkstyle/
+evaluate/tools/spotbugs/
+
+results/figures/*

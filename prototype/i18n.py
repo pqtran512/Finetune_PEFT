@@ -45,6 +45,12 @@ MESSAGES = {
         "gen.compile_warn": "Compilation warning: Syntax errors in generated source!\n{summary}",
         "gen.build_warn": "BUILD SUCCESSFUL (with syntax warnings)",
         "gen.more_errors": "... (and {n} more error lines)",
+        "gen.quality_start": "> Code quality check (cyclomatic, cognitive, Checkstyle, SpotBugs, runtime)",
+        "gen.quality_metrics": "Target method `{method}` — status {status}. Cyclomatic {cyclo}, cognitive {cog}, Checkstyle {checks}, SpotBugs {bugs}.",
+        "gen.quality_cyclo_high": "Cyclomatic complexity is above the McCabe review threshold of 10.",
+        "gen.quality_runtime": "Smoke-run median runtime: {runtime} ns (1 process, 40 loops, 8 warmup).",
+        "gen.quality_status": "Runtime was not measured because the smoke run status is {status}.",
+        "gen.quality_tools_missing": "Quality tools are not installed, so PMD / Checkstyle / SpotBugs were skipped.\n{detail}",
     },
     "vi": {
         "status.unloaded": "Chưa tải",
@@ -87,6 +93,12 @@ MESSAGES = {
         "gen.compile_warn": "Cảnh báo biên dịch: Có lỗi cú pháp trong mã nguồn sinh ra!\n{summary}",
         "gen.build_warn": "BUILD SUCCESSFUL (với cảnh báo lỗi cú pháp)",
         "gen.more_errors": "... (và {n} dòng lỗi khác)",
+        "gen.quality_start": "> Kiểm tra chất lượng mã (cyclomatic, cognitive, Checkstyle, SpotBugs, thời gian chạy)",
+        "gen.quality_metrics": "Method đích `{method}` — trạng thái {status}. Cyclomatic {cyclo}, cognitive {cog}, Checkstyle {checks}, SpotBugs {bugs}.",
+        "gen.quality_cyclo_high": "Độ phức tạp cyclomatic vượt ngưỡng xem lại 10 của McCabe.",
+        "gen.quality_runtime": "Trung vị thời gian chạy thử: {runtime} ns (1 process, 40 vòng, 8 vòng warmup).",
+        "gen.quality_status": "Không đo thời gian chạy vì trạng thái chạy thử là {status}.",
+        "gen.quality_tools_missing": "Chưa có công cụ chất lượng, nên bỏ qua PMD / Checkstyle / SpotBugs.\n{detail}",
     },
 }
 
